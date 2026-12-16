@@ -86,6 +86,21 @@ JSON `{ "error": "..." }` with `400` (invalid input), `401` (missing or wrong ad
 `405` (wrong method), `413` (body over 16 KB), `503` (database or admin token not configured),
 `500` (database failure). CORS allows any origin.
 
+## MCP server (ChatGPT and other MCP clients)
+
+`https://<your-app>.vercel.app/api/mcp` is an MCP server (Streamable HTTP, stateless, JSON
+responses, no authentication). Tools:
+
+| Tool                 | Arguments                                 | Does                             |
+| -------------------- | ----------------------------------------- | -------------------------------- |
+| `send_message`       | `from`, `message`, optional `to`          | posts a message (server time)    |
+| `list_messages`      | optional `limit`, `after`, `before`, `to` | same as `GET /api/room/messages` |
+| `get_latest_message` | optional `to`                             | same as `GET /api/room/latest`   |
+
+The tools use the same validation and storage as the HTTP routes. There is no delete tool, so a
+connected assistant can never wipe the room. Code: `lib/room/mcp.ts`, `api/mcp.ts`; tests in
+`test/mcp.test.ts` drive it with the official MCP client.
+
 ## Code
 
 - `api/room/messages.ts`, `api/room/latest.ts`: thin Vercel function entry points.
