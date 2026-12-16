@@ -83,6 +83,33 @@ function positiveInt(raw: string | null, name: string): Parsed<number | undefine
   return { ok: true, value: Number(raw) };
 }
 
+/** What a DELETE removes. Exactly one mode per request, so a typo never wipes the room. */
+export type DeleteQuery =
+  | { mode: 'id'; id: number }
+  | { mode: 'before'; before: number }
+  | { mode: 'keep'; keep: number }
+  | { mode: 'all' };
+
+const DELETE_USAGE =
+  'give exactly one of: id=<id>, before=<id>, keep=<count of newest to keep>, all=true';
+
+/** Validates the DELETE query string. */
+export function parseDeleteQuery(params: URLSearchParams): Parsed<DeleteQuery> {
+  const given = ['id', 'before', 'keep', 'all'].filter((k) => params.has(k));
+  if (given.length !== 1) return fail(DELETE_USAGE);
+  const mode = given[0] as string;
+
+  if (mode === 'all') {
+    return params.get('all') === 'true' ? { ok: true, value: { mode: 'all' } } : fail(DELETE_USAGE);
+  }
+  const n = positiveInt(params.get(mode), mode);
+  if (!n.ok) return n;
+  const value = n.value as number; // present: params.has(mode) was checked above
+  if (mode === 'id') return { ok: true, value: { mode: 'id', id: value } };
+  if (mode === 'before') return { ok: true, value: { mode: 'before', before: value } };
+  return { ok: true, value: { mode: 'keep', keep: value } };
+}
+
 /** Validates the GET query string: `limit`, and at most one of `after` / `before`. */
 export function parseListQuery(params: URLSearchParams): Parsed<ListQuery> {
   const limit = positiveInt(params.get('limit'), 'limit');

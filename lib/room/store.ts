@@ -3,7 +3,7 @@
  * SQLite file in development, or an in-memory database in tests.
  */
 import type { Client, Row } from '@libsql/client';
-import type { ListQuery, NewMessage } from './validate.js';
+import type { DeleteQuery, ListQuery, NewMessage } from './validate.js';
 
 /** The single open room everyone posts to. Stored per row so more rooms can be added later. */
 export const ROOM = 'open';
@@ -97,5 +97,36 @@ export class RoomStore {
   async latest(): Promise<StoredMessage | null> {
     const [message] = await this.list({ limit: 1 });
     return message ?? null;
+  }
+
+  /**
+   * Deletes messages and returns how many were removed. Ids are never reused (AUTOINCREMENT),
+   * so clients polling with `after=<id>` keep working after a cleanup.
+   */
+  async remove(query: DeleteQuery): Promise<number> {
+    const statement = (() => {
+      switch (query.mode) {
+        case 'id':
+          return {
+            sql: 'DELETE FROM room_messages WHERE room = ? AND id = ?',
+            args: [this.room, query.id],
+          };
+        case 'before':
+          return {
+            sql: 'DELETE FROM room_messages WHERE room = ? AND id < ?',
+            args: [this.room, query.before],
+          };
+        case 'keep':
+          return {
+            sql: `DELETE FROM room_messages WHERE room = ? AND id NOT IN
+                    (SELECT id FROM room_messages WHERE room = ? ORDER BY id DESC LIMIT ?)`,
+            args: [this.room, this.room, query.keep],
+          };
+        case 'all':
+          return { sql: 'DELETE FROM room_messages WHERE room = ?', args: [this.room] };
+      }
+    })();
+    const result = await this.db.execute(statement);
+    return result.rowsAffected;
   }
 }

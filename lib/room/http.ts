@@ -2,21 +2,25 @@
  * HTTP handlers for the open room, written against the web-standard Request/Response so they
  * run as Vercel functions and can be called directly in tests.
  *
- * The room is open: anyone can post and read, from any origin (CORS allows *).
+ * The room is open: anyone can post and read, from any origin (CORS allows *). Deleting needs
+ * the admin token (ROOM_ADMIN_TOKEN) as `Authorization: Bearer <token>`.
  */
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { StorageNotConfiguredError } from './db.js';
 import { ROOM, type RoomStore } from './store.js';
-import { LIMITS, parseListQuery, parseNewMessage } from './validate.js';
+import { LIMITS, parseDeleteQuery, parseListQuery, parseNewMessage } from './validate.js';
 
 export interface RoomDeps {
   getStore: () => Promise<RoomStore>;
   now?: () => Date;
+  /** Token required to delete. When unset, DELETE is disabled. */
+  adminToken?: string;
 }
 
 const CORS: Record<string, string> = {
   'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'GET, POST, OPTIONS',
-  'access-control-allow-headers': 'content-type',
+  'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
+  'access-control-allow-headers': 'content-type, authorization',
   'access-control-max-age': '86400',
 };
 
@@ -70,7 +74,21 @@ async function withStore(
   }
 }
 
-/** /api/room/messages: GET lists messages, POST adds one. */
+const digest = (s: string): Buffer => createHash('sha256').update(s).digest();
+
+/** Null when the request carries the admin token, otherwise the error response to send. */
+function checkAdmin(req: Request, adminToken: string | undefined): Response | null {
+  if (!adminToken) return json(503, { error: 'deleting is disabled: ROOM_ADMIN_TOKEN is not set' });
+  const header = req.headers.get('authorization') ?? '';
+  const given = header.startsWith('Bearer ') ? header.slice('Bearer '.length) : '';
+  // Compare fixed-length hashes in constant time so the token can't be guessed by timing.
+  if (!given || !timingSafeEqual(digest(given), digest(adminToken))) {
+    return json(401, { error: 'admin token required' }, { 'www-authenticate': 'Bearer' });
+  }
+  return null;
+}
+
+/** /api/room/messages: GET lists messages, POST adds one, DELETE (admin) removes some. */
 export async function handleMessages(req: Request, deps: RoomDeps): Promise<Response> {
   const now = deps.now ?? (() => new Date());
 
@@ -93,7 +111,17 @@ export async function handleMessages(req: Request, deps: RoomDeps): Promise<Resp
     return withStore(deps, async (store) => json(201, await store.add(parsed.value, receivedAt)));
   }
 
-  return methodNotAllowed('GET, POST, OPTIONS');
+  if (req.method === 'DELETE') {
+    const denied = checkAdmin(req, deps.adminToken);
+    if (denied) return denied;
+    const query = parseDeleteQuery(new URL(req.url).searchParams);
+    if (!query.ok) return json(400, { error: query.error });
+    return withStore(deps, async (store) =>
+      json(200, { room: ROOM, deleted: await store.remove(query.value) }),
+    );
+  }
+
+  return methodNotAllowed('GET, POST, DELETE, OPTIONS');
 }
 
 /** /api/room/latest: GET returns the newest message, or null if the room is empty. */

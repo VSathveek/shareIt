@@ -163,7 +163,7 @@ describe('http plumbing', () => {
 
   it('rejects other methods', async () => {
     expect(
-      (await handleMessages(new Request(`${BASE}/messages`, { method: 'DELETE' }), deps)).status,
+      (await handleMessages(new Request(`${BASE}/messages`, { method: 'PUT' }), deps)).status,
     ).toBe(405);
   });
 
@@ -185,5 +185,84 @@ describe('http plumbing', () => {
     } finally {
       console.error = original;
     }
+  });
+});
+
+describe('DELETE /api/room/messages', () => {
+  const TOKEN = 'test-admin-token';
+
+  const del = (
+    query: string,
+    token: string | null = TOKEN,
+    adminToken: string | null = TOKEN, // null = no token configured
+  ) =>
+    handleMessages(
+      new Request(`${BASE}/messages${query}`, {
+        method: 'DELETE',
+        headers: token === null ? {} : { authorization: `Bearer ${token}` },
+      }),
+      { ...deps, adminToken: adminToken ?? undefined },
+    );
+
+  const ids = async (): Promise<number[]> =>
+    ((await (await get()).json()) as { messages: { id: number }[] }).messages.map((m) => m.id);
+
+  beforeEach(async () => {
+    for (let i = 1; i <= 5; i++) await post({ from: 'u', message: `m${i}` });
+  });
+
+  it('is disabled when no admin token is configured', async () => {
+    const res = await del('?all=true', TOKEN, null);
+    expect(res.status).toBe(503);
+    expect(await ids()).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it.each([
+    ['no token', null],
+    ['wrong token', 'nope'],
+    ['empty token', ''],
+  ])('rejects %s with 401 and deletes nothing', async (_label, token) => {
+    const res = await del('?all=true', token);
+    expect(res.status).toBe(401);
+    expect(await ids()).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('deletes one message by id', async () => {
+    expect(await read(await del('?id=3'))).toEqual({ room: 'open', deleted: 1 });
+    expect(await ids()).toEqual([1, 2, 4, 5]);
+  });
+
+  it('reports 0 when the id does not exist', async () => {
+    expect((await read(await del('?id=99'))).deleted).toBe(0);
+  });
+
+  it('deletes everything older than an id', async () => {
+    expect((await read(await del('?before=4'))).deleted).toBe(3);
+    expect(await ids()).toEqual([4, 5]);
+  });
+
+  it('keeps only the newest N', async () => {
+    expect((await read(await del('?keep=2'))).deleted).toBe(3);
+    expect(await ids()).toEqual([4, 5]);
+  });
+
+  it('deletes everything with all=true, and new ids keep increasing', async () => {
+    expect((await read(await del('?all=true'))).deleted).toBe(5);
+    expect(await ids()).toEqual([]);
+    expect((await read(await post({ from: 'u', message: 'after cleanup' }))).id).toBe(6);
+  });
+
+  it.each(['', '?all=1', '?all=true&id=1', '?id=0', '?keep=abc', '?limit=5'])(
+    'rejects unclear query %j without deleting',
+    async (q) => {
+      expect((await del(q)).status).toBe(400);
+      expect(await ids()).toEqual([1, 2, 3, 4, 5]);
+    },
+  );
+
+  it('allows DELETE and the authorization header in CORS', async () => {
+    const res = await handleMessages(new Request(`${BASE}/messages`, { method: 'OPTIONS' }), deps);
+    expect(res.headers.get('access-control-allow-methods')).toContain('DELETE');
+    expect(res.headers.get('access-control-allow-headers')).toContain('authorization');
   });
 });

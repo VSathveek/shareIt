@@ -49,10 +49,32 @@ Returns `{ "room": "open", "messages": [...] }`, oldest first.
 
 Returns `{ "room": "open", "message": {...} }`, or `"message": null` if the room is empty.
 
+### `DELETE /api/room/messages`: clean up (admin only)
+
+Needs the admin token (the `ROOM_ADMIN_TOKEN` environment variable in Vercel) as a header:
+`Authorization: Bearer <token>`. Without it the route answers `401`; if the variable is not set,
+deleting is disabled (`503`). Give exactly one of these query parameters:
+
+| Query       | Deletes                                   |
+| ----------- | ----------------------------------------- |
+| `id=ID`     | the one message with that id              |
+| `before=ID` | every message older than `ID`             |
+| `keep=N`    | everything except the newest `N` messages |
+| `all=true`  | every message                             |
+
+Returns `{ "room": "open", "deleted": <count> }`. Ids are never reused, so clients polling with
+`after=<id>` keep working after a cleanup.
+
+```powershell
+Invoke-RestMethod -Method Delete -Uri "https://<your-app>.vercel.app/api/room/messages?keep=1000" `
+  -Headers @{ Authorization = "Bearer <token>" }
+```
+
 ### Errors
 
-JSON `{ "error": "..." }` with `400` (invalid input), `405` (wrong method), `413` (body over 16 KB),
-`503` (database not configured), `500` (database failure). CORS allows any origin.
+JSON `{ "error": "..." }` with `400` (invalid input), `401` (missing or wrong admin token),
+`405` (wrong method), `413` (body over 16 KB), `503` (database or admin token not configured),
+`500` (database failure). CORS allows any origin.
 
 ## Code
 
