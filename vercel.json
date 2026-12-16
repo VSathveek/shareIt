@@ -4,5 +4,5 @@
   "installCommand": "npm ci --include=dev",
   "buildCommand": "npm run build --workspace @shareit/shared && npm run build --workspace @shareit/web",
   "outputDirectory": "packages/web/dist",
-  "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
+  "rewrites": [{ "source": "/((?!api/).*)", "destination": "/index.html" }]
 }

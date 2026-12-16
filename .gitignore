@@ -31,5 +31,11 @@ Thumbs.db
 coverage/
 .nyc_output/
 
+# Local SQLite databases (room API dev)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
 # Misc
 *.tsbuildinfo

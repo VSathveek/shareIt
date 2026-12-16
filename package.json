@@ -11,9 +11,11 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build --workspaces --if-present",
-    "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present && npm run typecheck:api",
+    "typecheck": "npm run typecheck --workspaces --if-present && npm run typecheck:api",
+    "typecheck:api": "tsc -p tsconfig.json",
+    "test": "npm run test --workspaces --if-present && npm run test:api",
+    "test:api": "vitest run --dir test",
     "dev:signaling": "npm run dev --workspace @shareit/signaling",
     "lint": "eslint .",
     "format": "prettier --write .",
@@ -28,5 +30,8 @@
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.18.1",
     "vitest": "^2.1.8"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.18.0"
   }
 }
