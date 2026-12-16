@@ -10,12 +10,13 @@ with JSON. Messages are stored in SQLite (Turso in production). Independent of s
 ```bash
 curl -X POST https://<your-app>.vercel.app/api/room/messages \
   -H "content-type: application/json" \
-  -d '{"from": "alice", "message": "hello room", "timestamp": "2026-12-16T14:30:00Z"}'
+  -d '{"from": "alice", "to": "bob", "message": "hello bob", "timestamp": "2026-12-16T14:30:00Z"}'
 ```
 
 | Field       | Required | Rules                                                                   |
 | ----------- | -------- | ----------------------------------------------------------------------- |
 | `from`      | yes      | who sent it; 1 to 64 characters (trimmed)                               |
+| `to`        | no       | who it is for; 1 to 64 characters (trimmed); omit for everyone          |
 | `message`   | yes      | 1 to 2000 characters, not only whitespace                               |
 | `timestamp` | no       | ISO 8601 string or milliseconds since the epoch; server time if omitted |
 
@@ -25,7 +26,8 @@ Returns `201` with the stored message:
 {
   "id": 1,
   "from": "alice",
-  "message": "hello room",
+  "to": "bob",
+  "message": "hello bob",
   "timestamp": "2026-12-16T14:30:00.000Z",
   "receivedAt": "2026-12-16T14:30:01.120Z"
 }
@@ -44,10 +46,18 @@ Returns `{ "room": "open", "messages": [...] }`, oldest first.
 | `limit=N`   | the newest N (max 200)                                             |
 | `after=ID`  | messages newer than `ID`, for polling: pass the last `id` you have |
 | `before=ID` | messages older than `ID`, for paging back through history          |
+| `to=NAME`   | only messages addressed to `NAME`; combines with the others        |
 
 ### `GET /api/room/latest`: the newest message
 
 Returns `{ "room": "open", "message": {...} }`, or `"message": null` if the room is empty.
+
+With `?to=NAME`, returns the newest message addressed to `NAME` instead:
+`{ "room": "open", "to": "bob", "message": {...} }`, or `"message": null` if nothing was sent to
+that name. Messages sent to everyone (no `to`) are not included.
+
+Names match case-insensitively (`Bob` and `bob` are the same receiver). Anyone can read any
+receiver's messages: `to` is an address, not privacy.
 
 ### `DELETE /api/room/messages`: clean up (admin only)
 

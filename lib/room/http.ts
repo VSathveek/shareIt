@@ -8,7 +8,13 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { StorageNotConfiguredError } from './db.js';
 import { ROOM, type RoomStore } from './store.js';
-import { LIMITS, parseDeleteQuery, parseListQuery, parseNewMessage } from './validate.js';
+import {
+  LIMITS,
+  parseDeleteQuery,
+  parseLatestQuery,
+  parseListQuery,
+  parseNewMessage,
+} from './validate.js';
 
 export interface RoomDeps {
   getStore: () => Promise<RoomStore>;
@@ -124,9 +130,17 @@ export async function handleMessages(req: Request, deps: RoomDeps): Promise<Resp
   return methodNotAllowed('GET, POST, DELETE, OPTIONS');
 }
 
-/** /api/room/latest: GET returns the newest message, or null if the room is empty. */
+/**
+ * /api/room/latest: GET returns the newest message, or null if the room is empty.
+ * With ?to=<name>, the newest message addressed to that name instead.
+ */
 export async function handleLatest(req: Request, deps: RoomDeps): Promise<Response> {
   if (req.method === 'OPTIONS') return preflight();
   if (req.method !== 'GET') return methodNotAllowed('GET, OPTIONS');
-  return withStore(deps, async (store) => json(200, { room: ROOM, message: await store.latest() }));
+  const query = parseLatestQuery(new URL(req.url).searchParams);
+  if (!query.ok) return json(400, { error: query.error });
+  const { to } = query.value;
+  return withStore(deps, async (store) =>
+    json(200, { room: ROOM, ...(to !== undefined && { to }), message: await store.latest(to) }),
+  );
 }

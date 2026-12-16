@@ -4,7 +4,7 @@
  */
 
 export const LIMITS = {
-  /** Max length of the sender name, after trimming. */
+  /** Max length of a sender or receiver name, after trimming. */
   fromLength: 64,
   /** Max length of a message body. */
   messageLength: 2000,
@@ -18,6 +18,8 @@ export const LIMITS = {
 
 export interface NewMessage {
   from: string;
+  /** Who the message is for, or null for a message to everyone. */
+  to: string | null;
   message: string;
   /** When the sender says the message was sent, normalised to ISO 8601 UTC. */
   timestamp: string;
@@ -29,29 +31,47 @@ export interface ListQuery {
   after?: number;
   /** Return only messages with id less than this (for paging back through history). */
   before?: number;
+  /** Return only messages addressed to this name (case-insensitive). */
+  to?: string;
+}
+
+export interface LatestQuery {
+  /** The newest message addressed to this name (case-insensitive), instead of the newest overall. */
+  to?: string;
 }
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
 const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });
 
+/** Checks an optional name (sender or receiver): trimmed, 1 to 64 characters. */
+function optionalName(raw: unknown, field: string): Parsed<string | null> {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    return fail(`"${field}" must be a non-empty string`);
+  }
+  const name = raw.trim();
+  if (name.length > LIMITS.fromLength) {
+    return fail(`"${field}" must be at most ${LIMITS.fromLength} characters`);
+  }
+  return { ok: true, value: name };
+}
+
 /**
- * Validates a POST body. `timestamp` is optional: an ISO 8601 string or milliseconds since the
+ * Validates a POST body. `to` is optional: the receiver's name. `timestamp` is optional: an ISO 8601 string or milliseconds since the
  * Unix epoch. When it is missing, the server time `now` is used.
  */
 export function parseNewMessage(body: unknown, now: Date): Parsed<NewMessage> {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     return fail('body must be a JSON object with "from" and "message"');
   }
-  const { from, message, timestamp } = body as Record<string, unknown>;
+  const { from, to, message, timestamp } = body as Record<string, unknown>;
 
-  if (typeof from !== 'string' || from.trim() === '') {
-    return fail('"from" must be a non-empty string');
-  }
-  const sender = from.trim();
-  if (sender.length > LIMITS.fromLength) {
-    return fail(`"from" must be at most ${LIMITS.fromLength} characters`);
-  }
+  if (from === undefined || from === null) return fail('"from" must be a non-empty string');
+  const sender = optionalName(from, 'from');
+  if (!sender.ok) return sender;
+  const receiver = optionalName(to, 'to');
+  if (!receiver.ok) return receiver;
 
   if (typeof message !== 'string' || message.trim() === '') {
     return fail('"message" must be a non-empty string');
@@ -72,7 +92,15 @@ export function parseNewMessage(body: unknown, now: Date): Parsed<NewMessage> {
     return fail('"timestamp" must be an ISO 8601 string or milliseconds since the epoch');
   }
 
-  return { ok: true, value: { from: sender, message, timestamp: sentAt.toISOString() } };
+  return {
+    ok: true,
+    value: {
+      from: sender.value as string, // non-null: checked above
+      to: receiver.value,
+      message,
+      timestamp: sentAt.toISOString(),
+    },
+  };
 }
 
 function positiveInt(raw: string | null, name: string): Parsed<number | undefined> {
@@ -110,7 +138,21 @@ export function parseDeleteQuery(params: URLSearchParams): Parsed<DeleteQuery> {
   return { ok: true, value: { mode: 'keep', keep: value } };
 }
 
-/** Validates the GET query string: `limit`, and at most one of `after` / `before`. */
+/** The optional `to` query parameter. Present but blank is an error, not "everyone". */
+function toParam(params: URLSearchParams): Parsed<string | undefined> {
+  if (!params.has('to')) return { ok: true, value: undefined };
+  const name = optionalName(params.get('to'), 'to');
+  return name.ok ? { ok: true, value: name.value ?? undefined } : name;
+}
+
+/** Validates the GET /latest query string: optional `to`. */
+export function parseLatestQuery(params: URLSearchParams): Parsed<LatestQuery> {
+  const to = toParam(params);
+  if (!to.ok) return to;
+  return { ok: true, value: to.value !== undefined ? { to: to.value } : {} };
+}
+
+/** Validates the GET query string: `limit`, `to`, and at most one of `after` / `before`. */
 export function parseListQuery(params: URLSearchParams): Parsed<ListQuery> {
   const limit = positiveInt(params.get('limit'), 'limit');
   if (!limit.ok) return limit;
@@ -121,6 +163,8 @@ export function parseListQuery(params: URLSearchParams): Parsed<ListQuery> {
   if (after.value !== undefined && before.value !== undefined) {
     return fail('use either "after" or "before", not both');
   }
+  const to = toParam(params);
+  if (!to.ok) return to;
 
   return {
     ok: true,
@@ -128,6 +172,7 @@ export function parseListQuery(params: URLSearchParams): Parsed<ListQuery> {
       limit: Math.min(limit.value ?? LIMITS.pageDefault, LIMITS.pageMax),
       ...(after.value !== undefined && { after: after.value }),
       ...(before.value !== undefined && { before: before.value }),
+      ...(to.value !== undefined && { to: to.value }),
     },
   };
 }

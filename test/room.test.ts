@@ -45,6 +45,7 @@ describe('POST /api/room/messages', () => {
     expect(await res.json()).toEqual({
       id: 1,
       from: 'alice',
+      to: null,
       message: 'hello room',
       timestamp: '2026-12-16T09:59:00.000Z',
       receivedAt: NOW.toISOString(),
@@ -264,5 +265,94 @@ describe('DELETE /api/room/messages', () => {
     const res = await handleMessages(new Request(`${BASE}/messages`, { method: 'OPTIONS' }), deps);
     expect(res.headers.get('access-control-allow-methods')).toContain('DELETE');
     expect(res.headers.get('access-control-allow-headers')).toContain('authorization');
+  });
+});
+
+describe('messages to a receiver', () => {
+  const latestFor = async (name: string): Promise<Body> =>
+    read(await handleLatest(new Request(`${BASE}/latest?to=${encodeURIComponent(name)}`), deps));
+
+  it('stores the receiver, trimmed', async () => {
+    const body = await read(await post({ from: 'alice', to: '  bob ', message: 'hi bob' }));
+    expect(body).toMatchObject({ from: 'alice', to: 'bob', message: 'hi bob' });
+  });
+
+  it.each([
+    [{ from: 'a', to: '', message: 'x' }],
+    [{ from: 'a', to: '   ', message: 'x' }],
+    [{ from: 'a', to: 42, message: 'x' }],
+    [{ from: 'a', to: 'x'.repeat(LIMITS.fromLength + 1), message: 'x' }],
+  ])('rejects an invalid receiver %j', async (body) => {
+    const res = await post(body);
+    expect(res.status).toBe(400);
+    expect((await read(res)).error).toContain('"to"');
+  });
+
+  it('latest?to= returns the newest message for that name, ignoring others', async () => {
+    await post({ from: 'alice', to: 'bob', message: 'first for bob' });
+    await post({ from: 'carol', to: 'bob', message: 'second for bob' });
+    await post({ from: 'alice', to: 'dave', message: 'for dave' });
+    await post({ from: 'alice', message: 'for everyone' });
+
+    const body = await latestFor('bob');
+    expect(body.to).toBe('bob');
+    expect(body.message).toMatchObject({
+      id: 2,
+      from: 'carol',
+      to: 'bob',
+      message: 'second for bob',
+    });
+    // Without ?to, latest is still the newest message overall.
+    const overall = await read(await handleLatest(new Request(`${BASE}/latest`), deps));
+    expect(overall.message).toMatchObject({ id: 4, to: null });
+  });
+
+  it('matches names case-insensitively', async () => {
+    await post({ from: 'alice', to: 'Bob', message: 'hi' });
+    expect((await latestFor('BOB')).message).toMatchObject({ to: 'Bob', message: 'hi' });
+  });
+
+  it('returns null when nothing was sent to that name', async () => {
+    await post({ from: 'alice', message: 'for everyone' });
+    expect(await latestFor('nobody')).toEqual({ room: 'open', to: 'nobody', message: null });
+  });
+
+  it('rejects a blank ?to=', async () => {
+    expect((await handleLatest(new Request(`${BASE}/latest?to=`), deps)).status).toBe(400);
+  });
+
+  it('GET messages?to= lists only that receiver, and combines with after', async () => {
+    await post({ from: 'a', to: 'bob', message: 'b1' });
+    await post({ from: 'a', to: 'eve', message: 'e1' });
+    await post({ from: 'a', to: 'bob', message: 'b2' });
+    const texts = async (q: string): Promise<string[]> =>
+      ((await (await get(q)).json()) as { messages: { message: string }[] }).messages.map(
+        (m) => m.message,
+      );
+    expect(await texts('?to=bob')).toEqual(['b1', 'b2']);
+    expect(await texts('?to=bob&after=1')).toEqual(['b2']);
+  });
+});
+
+describe('upgrading a database created before receivers existed', () => {
+  it('adds the recipient column and keeps old messages', async () => {
+    const db = createClient({ url: ':memory:' });
+    await db.execute(`CREATE TABLE room_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, room TEXT NOT NULL, sender TEXT NOT NULL,
+      message TEXT NOT NULL, sent_at TEXT NOT NULL, received_at TEXT NOT NULL)`);
+    await db.execute(`INSERT INTO room_messages (room, sender, message, sent_at, received_at)
+      VALUES ('open', 'old', 'from before', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`);
+
+    const store = new RoomStore(db);
+    await store.init();
+    await store.init(); // running again on the next cold start is harmless
+
+    expect(await store.latest()).toMatchObject({ id: 1, from: 'old', to: null });
+    const added = await store.add(
+      { from: 'a', to: 'bob', message: 'new', timestamp: NOW.toISOString() },
+      NOW,
+    );
+    expect(added.id).toBe(2);
+    expect(await store.latest('bob')).toMatchObject({ id: 2, to: 'bob' });
   });
 });
